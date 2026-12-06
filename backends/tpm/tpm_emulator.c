@@ -171,7 +171,7 @@ static int tpm_emulator_ctrlcmd(TPMEmulator *tpm, unsigned long cmd, void *msg,
     return 0;
 }
 
-static int tpm_emulator_unix_tx_bufs(TPMEmulator *tpm_emu,
+static int tpm_emulator_tx_bufs(TPMEmulator *tpm_emu,
                                      const uint8_t *in, uint32_t in_len,
                                      uint8_t *out, uint32_t out_len,
                                      bool *selftest_done,
@@ -315,6 +315,14 @@ static int tpm_emulator_check_caps(TPMEmulator *tpm_emu)
     case TPM_VERSION_UNSPEC:
         error_report("tpm-emulator: TPM version has not been set");
         return -1;
+    }
+
+    /*
+     * The TCP command-channel transport connects directly to swtpm's TPM
+     * listener, so it does not need CMD_SET_DATAFD on the control channel.
+     */
+    if (tpm_emu->options->data_host) {
+        caps &= ~PTM_CAP_SET_DATAFD;
     }
 
     if (!TPM_EMULATOR_IMPLEMENTS_ALL_CAPS(tpm_emu, caps)) {
