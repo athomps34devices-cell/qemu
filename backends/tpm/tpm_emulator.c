@@ -610,6 +610,7 @@ static int tpm_emulator_block_migration(TPMEmulator *tpm_emu)
     return 0;
 }
 
+#ifndef WIN32
 static int tpm_emulator_prepare_data_fd(TPMEmulator *tpm_emu)
 {
     ptm_res res;
@@ -645,12 +646,139 @@ err_exit:
     close(fds[1]);
     return -1;
 }
+#endif /* !WIN32 */
+
+/*
+ * Connect to a swtpm TCP command listener.  Unlike CMD_SET_DATAFD, this
+ * transport does not require passing a socket descriptor over the control
+ * channel and therefore also works on Windows.
+ */
+static int tpm_emulator_prepare_data_tcp(TPMEmulator *tpm_emu)
+{
+    Error *err = NULL;
+    QIOChannelSocket *sioc;
+    SocketAddress *addr;
+    g_autofree char *port =
+        g_strdup_printf("%u", tpm_emu->options->data_port);
+
+    addr = g_new0(SocketAddress, 1);
+    addr->type = SOCKET_ADDRESS_TYPE_INET;
+    addr->u.inet = g_new0(InetSocketAddress, 1);
+    addr->u.inet->host = g_strdup(tpm_emu->options->data_host);
+    addr->u.inet->port = g_steal_pointer(&port);
+
+    sioc = qio_channel_socket_new();
+    if (qio_channel_socket_connect_sync(sioc, addr, &err) < 0) {
+        error_prepend(&err, "tpm-emulator: Failed to connect to TCP data "
+                      "channel: ");
+        error_report_err(err);
+        object_unref(OBJECT(sioc));
+        qapi_free_SocketAddress(addr);
+        return -1;
+    }
+    qapi_free_SocketAddress(addr);
+
+    if (!qio_channel_set_blocking(QIO_CHANNEL(sioc), true, &err)) {
+        error_prepend(&err, "tpm-emulator: Could not set data channel "
+                      "to blocking mode: ");
+        error_report_err(err);
+        object_unref(OBJECT(sioc));
+        return -1;
+    }
+
+    tpm_emu->data_ioc = QIO_CHANNEL(sioc);
+    return 0;
+}
+
+/*
+ * The TCP data channel is only used with TPM 2.0 swtpm instances.  Probe it
+ * using TPM2_ReadClock and consume the complete response so the stream is
+ * aligned for the first guest command.
+ */
+static int tpm_emulator_test_tpm2(TPMEmulator *tpm_emu)
+{
+    const struct tpm_req_hdr request = {
+        .tag = cpu_to_be16(TPM2_ST_NO_SESSIONS),
+        .len = cpu_to_be32(sizeof(request)),
+        .ordinal = cpu_to_be32(TPM2_CC_ReadClock),
+    };
+    uint8_t response[sizeof(struct tpm_resp_hdr)];
+    uint32_t response_size;
+    Error *err = NULL;
+
+    if (qio_channel_write_all(tpm_emu->data_ioc, &request,
+                              sizeof(request), &err) < 0) {
+        error_prepend(&err, "tpm-emulator: Failed to probe TPM 2.0 data "
+                      "channel: ");
+        error_report_err(err);
+        return -1;
+    }
+
+    if (qio_channel_read_all(tpm_emu->data_ioc, response,
+                             sizeof(response), &err) != 0) {
+        error_prepend(&err, "tpm-emulator: Failed to read TPM 2.0 probe "
+                      "response: ");
+        error_report_err(err);
+        return -1;
+    }
+
+    response_size = tpm_cmd_get_size(response);
+    if (response_size < sizeof(response) || response_size > 65536) {
+        error_report("tpm-emulator: Invalid TPM 2.0 probe response size "
+                     "(%u)", response_size);
+        return -1;
+    }
+
+    if (response_size > sizeof(response)) {
+        g_autofree uint8_t *discard =
+            g_malloc(response_size - sizeof(response));
+
+        if (qio_channel_read_all(tpm_emu->data_ioc, discard,
+                                 response_size - sizeof(response),
+                                 &err) != 0) {
+            error_prepend(&err, "tpm-emulator: Failed to consume TPM 2.0 "
+                          "probe response: ");
+            error_report_err(err);
+            return -1;
+        }
+    }
+
+    if (tpm_cmd_get_tag(response) != TPM2_ST_NO_SESSIONS) {
+        error_report("tpm-emulator: TCP data channel did not respond as a "
+                     "TPM 2.0 device");
+        return -1;
+    }
+
+    tpm_emu->tpm_version = TPM_VERSION_2_0;
+    return 0;
+}
 
 static int tpm_emulator_handle_device_opts(TPMEmulator *tpm_emu, QemuOpts *opts)
 {
     const char *value;
+    const char *data_host;
+    const char *data_port;
     Error *err = NULL;
     Chardev *dev;
+
+    data_host = qemu_opt_get(opts, "data-host");
+    data_port = qemu_opt_get(opts, "data-port");
+    if (!!data_host != !!data_port) {
+        error_report("tpm-emulator: 'data-host' and 'data-port' must be "
+                     "specified together");
+        goto err;
+    }
+    if (data_host) {
+        uint64_t port = qemu_opt_get_number(opts, "data-port", 0);
+
+        if (!*data_host || port == 0 || port > UINT16_MAX) {
+            error_report("tpm-emulator: invalid TCP data channel endpoint");
+            goto err;
+        }
+        tpm_emu->options->data_host = g_strdup(data_host);
+        tpm_emu->options->has_data_port = true;
+        tpm_emu->options->data_port = port;
+    }
 
     value = qemu_opt_get(opts, "chardev");
     if (!value) {
@@ -673,18 +801,32 @@ static int tpm_emulator_handle_device_opts(TPMEmulator *tpm_emu, QemuOpts *opts)
 
     tpm_emu->options->chardev = g_strdup(value);
 
-    if (tpm_emulator_prepare_data_fd(tpm_emu) < 0) {
+    if (tpm_emu->options->data_host) {
+        if (tpm_emulator_prepare_data_tcp(tpm_emu) < 0 ||
+            tpm_emulator_test_tpm2(tpm_emu) < 0) {
+            goto err;
+        }
+    } else {
+#ifdef WIN32
+        error_report("tpm-emulator: Windows requires the TCP data channel; "
+                     "specify both 'data-host' and 'data-port'");
         goto err;
-    }
+#else
+        if (tpm_emulator_prepare_data_fd(tpm_emu) < 0) {
+            goto err;
+        }
 
-    /* FIXME: tpm_util_test_tpmdev() accepts only on socket fd, as it also used
-     * by passthrough driver, which not yet using GIOChannel.
-     */
-    if (tpm_util_test_tpmdev(QIO_CHANNEL_SOCKET(tpm_emu->data_ioc)->fd,
-                             &tpm_emu->tpm_version)) {
-        error_report("'%s' is not emulating TPM device.",
-                      tpm_emu->options->chardev);
-        goto err;
+        /* FIXME: tpm_util_test_tpmdev() accepts only on socket fd, as it
+         * is also used by the passthrough driver, which does not use
+         * GIOChannel yet.
+         */
+        if (tpm_util_test_tpmdev(QIO_CHANNEL_SOCKET(tpm_emu->data_ioc)->fd,
+                                 &tpm_emu->tpm_version)) {
+            error_report("'%s' is not emulating TPM device.",
+                         tpm_emu->options->chardev);
+            goto err;
+        }
+#endif
     }
 
     switch (tpm_emu->tpm_version) {
@@ -740,6 +882,16 @@ static const QemuOptDesc tpm_emulator_cmdline_opts[] = {
         .name = "chardev",
         .type = QEMU_OPT_STRING,
         .help = "Character device to use for out-of-band control messages",
+    },
+    {
+        .name = "data-host",
+        .type = QEMU_OPT_STRING,
+        .help = "Host for a TCP TPM command channel",
+    },
+    {
+        .name = "data-port",
+        .type = QEMU_OPT_NUMBER,
+        .help = "Port for a TCP TPM command channel",
     },
     { /* end of list */ },
 };
