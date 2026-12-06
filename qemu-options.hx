@@ -4523,18 +4523,32 @@ The available backends are:
     Note that the ``-tpmdev`` id is ``tpm0`` and is referenced by
     ``tpmdev=tpm0`` in the device option.
 
-``-tpmdev emulator,id=id,chardev=dev``
-    (Linux-host only) Enable access to a TPM emulator using Unix domain
-    socket based chardev backend.
+``-tpmdev emulator,id=id,chardev=dev[,data-host=host,data-port=port]``
+    Enable access to a TPM emulator using the QEMU character device backend
+    for control messages and a separate command channel.
 
     ``chardev`` specifies the unique ID of a character device backend
-    that provides connection to the software TPM server.
+    connected to the software TPM control channel.  On Unix hosts, the
+    traditional Unix socket transport may be used without the TCP options.
 
-    To create a TPM emulator backend device with chardev socket backend:
+    ``data-host`` and ``data-port`` specify the host and TCP port of
+    the TPM command channel.  Both options must be supplied together.  This
+    transport is required on Windows hosts, where QEMU cannot pass a socket
+    descriptor to swtpm over the control channel.  It is intended for a
+    loopback connection to a local swtpm instance.
+
+    For example, start swtpm with separate TCP listeners for command and
+    control traffic:
 
     ::
 
-        -chardev socket,id=chrtpm,path=/tmp/swtpm-sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0
+        swtpm socket --tpmstate dir=C:/tpm-state --tpm2 --server type=tcp,port=2321,bindaddr=127.0.0.1 --ctrl type=tcp,port=2322,bindaddr=127.0.0.1
+
+    Then connect QEMU to those listeners:
+
+    ::
+
+        -chardev socket,id=chrtpm,host=127.0.0.1,port=2322 -tpmdev emulator,id=tpm0,chardev=chrtpm,data-host=127.0.0.1,data-port=2321 -device tpm-tis,tpmdev=tpm0
 ERST
 
 DEFHEADING()
