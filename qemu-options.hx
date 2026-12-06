@@ -4470,8 +4470,8 @@ DEF("tpmdev", HAS_ARG, QEMU_OPTION_tpmdev, \
     "                use path to provide path to a character device; default is /dev/tpm0\n"
     "                use cancel-path to provide path to TPM's cancel sysfs entry; if\n"
     "                not provided it will be searched for in /sys/class/misc/tpm?/device\n"
-    "-tpmdev emulator,id=id,chardev=dev\n"
-    "                configure the TPM device using chardev backend\n",
+    "-tpmdev emulator,id=id,chardev=dev[,data-host=host,data-port=port]\n"
+    "                configure a TPM emulator with a separate TCP command channel\n",
     QEMU_ARCH_ALL)
 SRST
 The general form of a TPM device option is:
