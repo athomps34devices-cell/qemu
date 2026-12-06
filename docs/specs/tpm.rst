@@ -429,6 +429,40 @@ available as a module:
   /sys/devices/LNXSYSTEM:00/LNXSYBUS:00/MSFT0101:00/tpm/tpm0/pcr-sha256/9
   ...
 
+TCP command channel transport
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+On Windows, QEMU cannot pass the command-channel socket descriptor to
+``swtpm`` using ``CMD_SET_DATAFD``. The TPM emulator therefore supports an
+alternate transport that connects directly to a TCP command listener. This
+transport is currently intended for TPM 2.0 instances.
+
+Start ``swtpm`` with separate loopback-only TCP listeners for the command
+and control channels:
+
+.. code-block:: console
+
+  mkdir C:/tpm-state
+  swtpm socket --tpmstate dir=C:/tpm-state --tpm2 \
+    --server type=tcp,port=2321,bindaddr=127.0.0.1 \
+    --ctrl type=tcp,port=2322,bindaddr=127.0.0.1
+
+Then start QEMU with a TCP chardev for control messages and the
+``data-host`` and ``data-port`` options for TPM commands:
+
+.. code-block:: console
+
+  qemu-system-x86_64 \
+    -chardev socket,id=chrtpm,host=127.0.0.1,port=2322 \
+    -tpmdev emulator,id=tpm0,chardev=chrtpm,\
+      data-host=127.0.0.1,data-port=2321 \
+    -device tpm-tis,tpmdev=tpm0
+
+Keep both swtpm listeners bound to loopback unless access from other
+machines is explicitly required. The TCP command channel does not use
+``CMD_SET_DATAFD``; QEMU probes it with a TPM 2.0 ``ReadClock`` command
+before using it.
+
 Migration with the TPM emulator
 ===============================
 
@@ -573,37 +607,3 @@ the following:
 
 .. _SWTPM protocol:
    https://github.com/stefanberger/swtpm/blob/master/man/man3/swtpm_ioctls.pod
-
-TCP command channel transport
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-On Windows, QEMU cannot pass the command-channel socket descriptor to
-``swtpm`` using ``CMD_SET_DATAFD``. The TPM emulator therefore supports an
-alternate transport that connects directly to a TCP command listener. This
-transport is currently intended for TPM 2.0 instances.
-
-Start ``swtpm`` with separate loopback-only TCP listeners for the command
-and control channels:
-
-.. code-block:: console
-
-  mkdir C:/tpm-state
-  swtpm socket --tpmstate dir=C:/tpm-state --tpm2 \
-    --server type=tcp,port=2321,bindaddr=127.0.0.1 \
-    --ctrl type=tcp,port=2322,bindaddr=127.0.0.1
-
-Then start QEMU with a TCP chardev for control messages and the
-``data-host`` and ``data-port`` options for TPM commands:
-
-.. code-block:: console
-
-  qemu-system-x86_64 \
-    -chardev socket,id=chrtpm,host=127.0.0.1,port=2322 \
-    -tpmdev emulator,id=tpm0,chardev=chrtpm,\
-      data-host=127.0.0.1,data-port=2321 \
-    -device tpm-tis,tpmdev=tpm0
-
-Keep both swtpm listeners bound to loopback unless access from other
-machines is explicitly required. The TCP command channel does not use
-``CMD_SET_DATAFD``; QEMU probes it with a TPM 2.0 ``ReadClock`` command
-before using it.
