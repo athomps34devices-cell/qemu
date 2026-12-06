@@ -42,6 +42,7 @@
 #include "qapi/error.h"
 #include "qapi/clone-visitor.h"
 #include "qapi/qapi-visit-tpm.h"
+#include "qapi/qapi-visit-sockets.h"
 #include "chardev/char-fe.h"
 #include "trace.h"
 #include "qom/object.h"
@@ -777,7 +778,7 @@ static int tpm_emulator_handle_device_opts(TPMEmulator *tpm_emu, QemuOpts *opts)
         }
         tpm_emu->options->data_host = g_strdup(data_host);
         tpm_emu->options->has_data_port = true;
-        tpm_emu->options->data_port = port;
+        tpm_emu->options->data_port = (uint16_t)port;
     }
 
     value = qemu_opt_get(opts, "chardev");
