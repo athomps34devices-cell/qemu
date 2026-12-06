@@ -437,6 +437,9 @@ On Windows, QEMU cannot pass the command-channel socket descriptor to
 alternate transport that connects directly to a TCP command listener. This
 transport is currently intended for TPM 2.0 instances.
 
+When building QEMU for Windows, enable the TPM backend explicitly with
+``--enable-tpm``; it remains disabled by default on Windows builds.
+
 Start ``swtpm`` with separate loopback-only TCP listeners for the command
 and control channels:
 
