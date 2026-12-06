@@ -90,11 +90,20 @@
 #
 # Information about the TPM emulator type
 #
-# @chardev: Name of a unix socket chardev
+# @chardev: Name of a chardev connected to the TPM control channel
+# @data-host: Hostname or IP address for a TCP TPM command channel.  When
+#     specified together with @data-port, QEMU connects directly to the
+#     emulator's TCP command listener instead of passing a socket descriptor
+#     over the control channel.  This is useful on hosts without Unix FD
+#     passing, such as Windows.
+# @data-port: TCP port of the TPM command channel listener
 #
 # Since: 2.11
 ##
-{ 'struct': 'TPMEmulatorOptions', 'data': { 'chardev' : 'str' },
+{ 'struct': 'TPMEmulatorOptions',
+  'data': { 'chardev': 'str',
+            '*data-host': 'str',
+            '*data-port': 'uint16' },
   'if': 'CONFIG_TPM' }
 
 ##
