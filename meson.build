@@ -219,7 +219,9 @@ vfio_user_server_allowed = get_option('vfio_user_server') \
   .require(host_os == 'linux', error_message: 'vfio-user server is supported only on Linux') \
   .allowed()
 
-have_tpm = get_option('tpm').allowed()
+have_tpm = get_option('tpm') \
+  .disable_auto_if(host_os == 'windows') \
+  .allowed()
 
 # vhost
 have_vhost_user = get_option('vhost_user') \
